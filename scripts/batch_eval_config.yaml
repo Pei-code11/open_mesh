@@ -1,0 +1,52 @@
+# 批量评估配置文件
+# 用于控制 batch_eval_simple.py 的测试参数
+#
+# 分段测试（避免 Too many open files）示例：
+#   第1次: start_model_index: 0,  max_models: 5   → 测样本 0–4
+#   第2次: start_model_index: 5,  max_models: 5   → 测样本 5–9
+#   第3次: start_model_index: 10, max_models: 5   → 测样本 10–14
+# 保持 skip_existing: true，结果会合并到同一检查点与 CSV。
+
+# 是否只使用标签词汇表（tag vocabulary）
+# true: 只使用标签词汇表（推荐，更准确）
+# false: 使用所有词汇表
+use_tag_vocab_only: true
+
+# 复杂度筛选器
+# 'all' 或 null: 测试所有样本（包括 simple, medium, complex）
+# 'simple': 只测试 simple 复杂度的样本
+# 'medium': 只测试 medium 复杂度的样本
+# 'complex': 只测试 complex 复杂度的样本
+# 列表: 测试指定复杂度级别的样本，如 ['simple', 'medium']
+complexity_filter: 'all'
+
+# 分段测试（避免 "Too many open files"）：从第几个样本开始（0-based）
+# 0: 从第一个样本开始；5: 跳过前5个，从第6个开始
+# 配合 max_models 使用，例如 start_model_index: 0, max_models: 5 测前5个；
+# 下一段 start_model_index: 5, max_models: 5 测第6–10个（断点续跑会合并结果）
+start_model_index: 0
+
+# 最多测试的模型数量（在本段内）
+# null: 本段测试所有剩余样本
+# int: 本段最多测试 N 个模型（建议每段 5–20 个，避免单进程打开文件过多）
+max_models: 100
+
+# 每个类别（category）最多测试的模型数
+# - 例如 10：16 个类全跑时，每类最多 10 个（按 split.txt 顺序先到先得），合计最多约 160 个
+# - 与 max_models 同时存在时：若本项为数字，则不再用 max_models 做全局截断（见 batch_eval_simple.py）
+max_models_per_category: 10
+
+# 每个模型最多测试的查询词数量
+# null: 测试该模型的所有查询词
+# int: 每个模型最多测试N个查询词（用于快速测试）
+max_queries_per_model: null
+
+# 是否跳过已存在的结果（断点续跑）
+# true: 如果检查点文件中已有结果，则跳过
+# false: 重新运行所有测试
+skip_existing: true
+
+# 仅评估这些 ShapeNet 类别（与 split.txt / 数据目录名一致，如 Guitar）。
+# null: 不限制。也可不设此项，改用环境变量：SAMESH_BATCH_CATEGORIES=Guitar
+categories_only: null
+

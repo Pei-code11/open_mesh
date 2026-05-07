@@ -1,0 +1,68 @@
+---
+# 纹理渲染模式配置示例
+# 用于对带纹理的模型（.obj + .mtl + .png）进行分割
+
+cache: outputs/mesh_segmentation_cache
+cache_overwrite: False
+output: outputs/mesh_segmentation_output
+
+sam:
+  checkpoint: checkpoints/sam3.pt
+  model_type: sam3_hiera_large
+  auto: True
+  ground: False
+  min_mask_region_area: 1024
+  generator_args:
+    points_per_side: 32
+    crop_n_layers: 0
+    pred_iou_thresh: 0.5
+    stability_score_thresh: 0.7
+    stability_score_offset: 1.0
+
+sam_mesh:
+  # 使用纹理渲染模式（需要模型有纹理文件 .mtl 和 .png）
+  # 可以同时使用多个模式：['texture', 'norms', 'sdf', 'matte']
+  # texture: 使用真实纹理渲染（需要 .obj + .mtl + .png）
+  # norms: 使用法线渲染
+  # sdf: 使用形状直径函数渲染
+  # matte: 使用基础 matte 渲染
+  use_modes: ['norms','sdf','matte']  # 只使用纹理渲染，或 ['texture', 'norms'] 组合使用
+  min_area: 1024
+  connections_bin_resolution: 100
+  connections_bin_threshold_percentage: 0.125
+  smoothing_threshold_percentage_size: 0.025
+  smoothing_threshold_percentage_area: 0.025
+  smoothing_iterations: 10
+  # 受限扩散参数
+  max_diffusion_distance: 10
+  min_component_size_for_diffusion: 20
+  # 相邻标签合并（lift+smooth 之后）
+  merge_adjacency_metric: count
+  min_adjacent_faces_for_merge: 3
+  merge_ratio_threshold: 0.05
+  merge_max_iterations: 50
+  merge_force_spatial_unify: true
+  # 实验：仅使用白模渲染作为 SAM3 输入
+  white_model_only: false
+  repartition_cost: 1
+  repartition_lambda: 6
+  repartition_iterations: 1
+
+# 纹理生成配置（当模型没有纹理时，使用ControlNet生成纹理）
+texture_generation:
+  enabled: false  # 是否启用纹理生成功能
+  use_generated_texture: false  # 是否使用生成的纹理进行SAM分割（如果为false，只生成但不使用）
+  condition_type: 'depth'  # 条件类型：'depth'（深度图）或 'matte'（白模图）
+  use_blip: true  # 是否使用BLIP自动生成prompt（如果为false，使用传入的text_prompt）
+  save_generated_textures: true  # 是否保存生成的纹理图像（即使visualize=False也会保存）
+  save_path: null  # 保存路径，如果为null则使用 {output}/{filename}_generated_textures
+
+renderer:
+  target_dim: [1024, 1024]
+  camera_generation_method: sphere
+  renderer_args:
+    interpolate_norms: True
+    # uv_map 会在纹理模式下自动设置为 True，无需手动设置
+  sampling_args: {n: 50, radius: 2}
+  lighting_args: {}
+

@@ -1,0 +1,189 @@
+---
+cache: outputs/mesh_segmentation_cache
+cache_overwrite: False
+output: outputs/mesh_segmentation_output
+
+sam:
+  checkpoint: checkpoints/sam3.pt
+  # SAM3 不需要 model_config yaml 文件，直接从 checkpoint 加载
+  model_type: sam3_hiera_large
+  auto: True
+  ground: False
+  # 选用 GPU，避免 OOM：指定 device_id 则固定使用该卡；不指定则自动选显存 >= min_gpu_memory_gb 的 GPU
+  device_id: null         # 如 0、1、2；null 表示自动选择
+  min_gpu_memory_gb: 10.0  # 自动选择时要求的最小可用显存（GB）
+  min_mask_region_area: 64   # 调低阈值（原 1024），保留更多小面积 2D mask，避免全空
+  generator_args:
+    # SAM3 的 generator_args 参数（如果需要自动 mask generator）
+    # 注意：SAM3 使用不同的 API，这些参数可能不适用
+    points_per_side: 32
+    crop_n_layers: 0
+    pred_iou_thresh: 0.3         # 从 0.5 降低（更宽松保留 mask）
+    stability_score_thresh: 0.5  # 从 0.7 降低（放宽稳定性过滤）
+    stability_score_offset: 1.0
+
+sam_mesh:
+  # lift / repartition 多进程：Linux 上 fork+Cuda 易在退出时出现 resource_tracker 警告或 segfault。
+  # 批量脚本已在 import torch 前强制 spawn；若仍崩溃，可设 lift_pool_workers: 1（最稳，略慢）。
+  lift_pool_workers: 1
+  repartition_pool_workers: 1
+  use_modes: ['sdf', 'norms','matte']  # 去掉 matte，仅用 sdf 与 norms
+  #use_modes: ['texture']
+  #use_modes: ['matte']
+  min_area: 50   # 调低 3D 面片数阈值（原 1024/128），防止小区域被全部过滤
+  # 预处理：分割前只细分大面，缓解面大小差异过大问题
+  pre_subdivide_large_faces: true
+  subdivide_large_face_max_area_ratio: 4.0  # 大于 median(area) * ratio 的面会被细分
+  subdivide_large_face_max_rounds: 4        # 细分轮数上限（每轮将大面一分为四）
+  # 2D到3D提升时的过滤阈值：只有当一个面在2D mask区域中出现超过此阈值个像素时，才会被映射到3D
+  # 默认值16可能过高，会导致一些在2D上被分割出来的面在3D中消失
+  # 建议值：0-16，越小越宽松（保留更多面），越大越严格（只保留在多个像素中出现的面）
+  # 设置为0时，会保留所有在mask区域中出现的面（即使只有1个像素）
+  face2label_threshold: 0
+  # 消融实验开关：默认保持完整流程。
+  enable_label_community_fusion: true  # lift 内基于多视角标签共现图的 Leiden 社区融合
+  enable_3d_label_merge: true          # lift 后 3D 标签融合/统一
+  merge_strategy: force_unify          # force_unify=当前默认；adjacency=使用下方邻接阈值合并逻辑
+  enable_smooth: true                  # 是否执行 smooth 阶段；false 时仅跳过 smooth，保留其余后处理开关
+  # 是否使用自适应阈值：如果为true，会基于百分比过滤掉排序靠后的面
+  # 当use_adaptive_threshold为true时，会过滤掉filter_percentage比例的面
+  # 排序规则（当前实现）：先按「覆盖率=该label在该面的像素数/该面在当前视角可见像素数」降序，再按像素数降序
+  # 例如：filter_percentage=0.05表示过滤掉5%的面，filter_percentage=0.10表示过滤掉10%的面
+  # false=不按像素数砍掉尾部面，仅配合 face2label_threshold（0 表示有像素即保留）；最宽松
+  # true=每 mask 按上面的归一化排序丢弃末尾 filter_percentage 的面；filter_percentage 越小越宽松
+  use_adaptive_threshold: true
+  # 过滤比例（0.05表示5%，0.10表示10%），只在use_adaptive_threshold=true时生效
+  # 建议值：0.05-0.10（5%-10%），值越大过滤越严格
+  filter_percentage: 0.05
+  connections_bin_resolution: 100
+  connections_bin_threshold_percentage: 0.125
+  # smooth 双阈值自动估计：基于连通块(面数占比/面积占比)直方图峰值，自动回推出 smoothing_threshold_percentage_size/area
+  auto_smoothing_thresholds_enabled: true
+  auto_smoothing_hist_bins: 24
+  auto_smoothing_prefer_small_peak: true   # true=优先在小值区(<=0.5)找最高峰，通常对应噪声簇
+  auto_smoothing_peak_right_bin_expand: 0  # 峰值右侧扩展 n 个 bin，再用该 bin 的右边界作为阈值
+  auto_smoothing_area_only: true          # true=自动阈值模式下仅按面积过滤（忽略面数阈值）
+  auto_smoothing_threshold_min: 0.0
+  auto_smoothing_threshold_max: 0.5
+  smoothing_threshold_percentage_size: 0.05
+  smoothing_threshold_percentage_area: 0.025
+  # same_label=共边且同标签才算同一连通块；geometric=仅 mesh 共边、只要在 face2label 中即同一块（跨标签几何连通）
+  component_connectivity: geometric
+  # true=在 lift+融合+形态学之后，用 3D 连通域（由 component_connectivity 定义）按面积排序，按块个数去掉最小的 mask_cc_smallest_remove_percentage；
+  #     并跳过完整 smooth（不做 smoothing 双阈值交集与小连通域剔除、不做受限扩散）。false=照常 smooth。
+  use_mask_cc_percentile_filter_instead_of_smooth: false
+  mask_cc_smallest_remove_percentage: 0.3  # 3D 连通域总面积排序后去掉末尾 5% 的分量（按分量个数比例）
+  # true=每次分割写出 {stem}_component_distribution.json（与 mask_cc 比例对应的删块摘要 + 分布）
+  save_mesh_component_distribution: true
+  smoothing_iterations: 1  # 最大迭代次数（会被限制为最多3次）
+  # smooth 过滤前后各执行一次：沿已 mask 面边缘膨胀 N 圈，再腐蚀收边填洞（可分别开关）
+  # 多视角一致性：面至少在 min_views_for_face 个视角中出现才保留；1=不过滤
+  # 当 min_views_relax_when_effective_views_scarce=true：有提升结果的视角数 ≤ min_views_for_face 时自动按单视角保留
+  # min_effective_views_before_min_views_filter：仅当有效视角数 >= 该正整数时才启用「至少 N 视角」删面；低于则保留合并结果中所有面。null=不启用
+  min_views_for_face: 1
+  min_views_relax_when_effective_views_scarce: true
+  min_effective_views_before_min_views_filter: 15
+  remove_small_labeled_components: false  # 去掉过小的已标注连通块，避免单面或极小块噪声进入后续 smooth/形态学
+  min_labeled_component_size: 3  # 连通块面数 < 此值则整块删除；越大越严，8 很严；2~3 较松
+  use_dilation: true         # 是否启用膨胀
+  use_erosion: false        # 是否启用腐蚀
+  dilation_iterations_before_smooth: 1  # smooth 前膨胀圈数（仅 use_dilation 为 true 时生效）
+  dilation_iterations_after_smooth: 1   # smooth 后膨胀圈数（仅 use_dilation 为 true 时生效）
+  dilation_only_single_label_neighbor: true  # true=仅向「只与一个标签邻接」的面扩散，避免歧义面被错误归入（推荐）；false=旧行为先到先得
+  erosion_iterations_before_smooth: 5   # smooth 前腐蚀迭代次数（仅 use_erosion 为 true 时生效）
+  erosion_iterations_after_smooth: 5    # smooth 后腐蚀迭代次数（仅 use_erosion 为 true 时生效）
+  # 受限扩散参数：lift 后会对「未在 2D mask 中出现」的邻接面扩散标签，导致三维比二维多出上色面
+  max_diffusion_distance: 0  # 0=不扩散，仅保留 2D 分割到的面；1=仅扩散 1 跳邻接；越大三维上色面越多
+  min_component_size_for_diffusion: 3  # 扩散时：小于该面数的孤立洞才尝试填充（max_diffusion_distance>0 时生效）
+  # --- 3D 表面相邻标签合并（在 lift+smooth 之后；与 lift 内 Leiden 标签社区融合不同）---
+  # count: 贴合强度=跨标签邻接边数，min_adjacent_faces_for_merge=最少边数
+  # area: 贴合强度=邻接边两侧 min(面面积) 之和，min_adjacent_faces_for_merge=最小贴合面积（网格面积单位）；更贴「大面积贴合」
+  merge_adjacency_metric: area
+  min_adjacent_faces_for_merge: 0   # area 模式下为 0 表示不设绝对下限，仅看 merge_ratio_threshold；可改为正数强制最小贴合面积
+  merge_ratio_threshold: 0.04     # 贴合强度 / min(两标签总度量)；area 模式下分母为两标签较小总面积
+  merge_max_iterations: 50
+  # true=合并后再把「任意 mesh 连通的已标注区」压成单标签（旧行为，弱贴合也会并）；false=只按上面阈值合并
+  merge_force_spatial_unify: true
+  # 实验：仅使用白模渲染作为 SAM3 输入（前景统一灰色，背景白色）
+  # 置为 true 即可开启白模实验；置为 false 则使用正常的基于法线/深度的 matte 渲染
+  white_model_only: false
+  repartition_cost: 1
+  repartition_lambda: 6
+  repartition_iterations: 1
+
+# 纹理生成配置（当模型没有纹理时，使用ControlNet生成纹理）
+texture_generation:
+  enabled: false  # 是否启用纹理生成功能
+  use_generated_texture: false # 是否使用生成的纹理进行SAM分割（如果为false，只生成但不使用）
+  condition_type: 'depth'  # 条件类型：'depth'（深度图）或 'matte'（白模图）
+  # 注意：对于 base_model='flux1-dev'，此参数主要用于兼容性，FLUX固定使用Canny ControlNet
+  # 对于 base_model='sd1.5'，此参数用于选择ControlNet类型（depth或matte）
+  base_model: 'flux1-dev'  # 基础扩散模型：'sd1.5'（Stable Diffusion 1.5）或 'flux1-dev'（FLUX.1-dev）
+  control_mode: 'canny'  # 控制模式：'canny'（Canny边缘检测）或 'lineart'（Lineart线稿图，从法线图生成）
+  # 如果 control_mode='canny'，将使用 Canny 边缘检测（默认）
+  # 如果 control_mode='lineart'，将从法线图生成 Lineart 线稿图，并使用 Lineart 进行扩散生成
+  canny_source_type: 'norms'  # Canny图的生成源类型：'norms'（法线图）、'matte'（白模图）或 'sdf'（SDF图）
+  # 当前流程：norms图 → canny图（通过canny_source_type） → 纹理（通过FLUX Canny ControlNet）
+  # 如果 canny_source_type='norms'，将从法线图生成 Canny 边缘图
+  # 如果 canny_source_type='matte'，将从白模图生成 Canny 边缘图（默认）
+  # 如果 canny_source_type='sdf'，将从SDF图生成 Canny 边缘图
+  use_multi_gpu: false  # 是否使用多 GPU 加速（默认 true，会自动检测可用 GPU 数量并分配模型）
+  use_blip: true  # 是否使用BLIP自动生成prompt（如果为false，使用传入的text_prompt）
+  caption_model: 'florence2'  # 图像描述模型：'blip' 或 'florence2'（用于生成图像描述）
+  # 如果 use_blip: true，选择的模型会：
+  # 1. 分析所有 matte 图，生成描述
+  # 2. 从描述中提取高频词
+  # 3. 使用高频词作为 ControlNet 的 prompt
+  custom_description: null  # 自定义描述（如果提供，将直接使用此描述，跳过BLIP生成。设置为 null 或删除此行以启用 BLIP）
+  save_generated_textures: true  # 是否保存生成的纹理图像（即使visualize=False也会保存）
+  save_path: null  # 保存路径，如果为null则使用 {output}/{filename}_generated_textures
+  local_model_path: null  # 本地模型路径，如果提供则从本地加载，否则从HuggingFace下载
+  compare_render_modes: false  # 是否比较不同渲染模式（matte、sdf、norms）生成的纹理效果
+  # 如果为 true，会为每种渲染模式分别生成 Canny 图和纹理，保存到不同的目录以便比较
+  # 实验功能：使用正面和背面视角预生成纹理来指导后续生成
+  use_front_view_pilot: false  # 是否启用正面和背面视角预生成实验
+  # 如果为 true，会：
+  # 1. 使用 caption_model（BLIP 或 Florence-2）分析所有 matte 图，提取高频词
+  # 2. 拍摄正面和背面两个视角（相机位置 [0, 0, radius] 和 [0, 0, -radius]）
+  # 3. 使用高频词+质量提示词生成这两个视角的纹理（使用 norms 图生成 Canny）
+  # 4. 使用 caption_model 结合两张纹理图片生成整体描述
+  # 5. 使用 Qwen-LLM 将描述转换为统一的物体/人描述（如果 use_qwen=true）
+  # 6. 用这个整体描述指导后续所有视角的纹理生成
+  use_qwen: true  # 是否使用 Qwen-LLM 转换 Florence-2 生成的描述（仅在 use_front_view_pilot=true 时生效）
+
+renderer:
+  target_dim: [1024, 1024]
+  # 相机生成方法选项：
+  # - sphere: 球面均匀随机采样（支持 n 参数指定视角数量）
+  # - icosahedron: 正二十面体采样（12个顶点，均匀分布）
+  # - dodecahedron: 正十二面体采样（20个顶点，均匀分布）
+  # - octohedron: 正八面体采样（6个顶点）
+  # - cube: 立方体采样（8个顶点）
+  # - tetrahedron: 正四面体采样（4个顶点）
+  # - standard: 标准采样（n个视角，elevation角度）
+  # - swirl: 螺旋采样（n个视角，螺旋路径）
+  camera_generation_method: sphere  
+  renderer_args:
+    interpolate_norms: True
+  sampling_args: {n: 30, radius: 2}  # sphere 方法需要 n 参数来指定视角数量
+  lighting_args: {}
+  # 自适应相机参数配置
+  adaptive_camera:
+    enabled: True  # 是否启用自适应调整
+    scale_factor: 1.25  # radius相对于bbox对角线的倍数
+    min_radius: 0.5  # 最小radius（防止过近）
+    use_bbox_center_as_lookat: true  # 是否使用物体中心作为lookat
+    consider_fov: true  # 是否考虑FOV计算最小距离
+    fov_margin: 0.1  # FOV计算的边距比例（0.1表示10%边距）
+  # 多轮拍照策略配置
+  multi_round_rendering:
+    enabled: false  # 是否启用多轮拍照
+    round1:
+      n: 30  # 第一轮拍照数量（少量照片，用于初步分割）
+      radius: 4  # 第一轮相机距离
+    round2:
+      n: 20  # 第二轮每个区域拍照数量（精细分割）
+      radius_scale: 0.5  # 第二轮相机距离相对于区域大小的比例（0.5表示距离是区域大小的0.5倍）
+      min_region_faces: 50  # 最小区域面数，小于此值的区域不进行第二轮拍照
+      max_regions: 5  # 最多对多少个区域进行第二轮拍照
+

@@ -1,0 +1,35 @@
+# 类别适配性评估配置文件
+# 用于控制 category_adaptability_eval_v031.py 的测试参数
+
+# 每个类别测试的样本数量
+# None: 测试该类别的所有样本（10个）
+# int: 每个类别最多测试N个样本（用于快速测试）
+# 完整测试模式：每个类别测试5个样本
+max_samples_per_category: 5
+
+# 每个样本测试的查询词数量
+# None: 测试该样本的所有查询词
+# int: 每个样本最多测试N个查询词（用于快速测试）
+# 完整测试模式：测试所有查询词
+max_queries_per_sample: null
+
+# 是否跳过已存在的结果（断点续跑）
+skip_existing: true
+
+# 输出目录
+output_dir: /home/pjh/samesh/outputs/category_adaptability_eval
+
+# 评估模式
+# "quick": 快速测试模式（每个类别1个样本，每个样本1个查询词）
+# "normal": 正常模式（使用上述配置）
+# "full": 完整模式（测试所有样本和查询词）
+mode: "normal"
+
+# 测试模式：只测试1个类别（Table），用于验证功能
+# true: 只测试Table类别
+# false: 测试所有类别
+# 完整测试模式：测试所有类别
+test_mode: false
+
+
+
